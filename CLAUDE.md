@@ -52,6 +52,9 @@ ST1,v0_tip=0001,b_mv=3970
 - Build: `pio run -e Xiao_S3_WIO_companion_radio_ble_tipgauge`
 - Fresh-install merged image: `pio run -t mergebin -e Xiao_S3_WIO_companion_radio_ble_tipgauge`
   → `.pio/build/Xiao_S3_WIO_companion_radio_ble_tipgauge/firmware-merged.bin`, flash at offset 0x0.
+- Flashing a board already running PowerSaving firmware: its USB CDC port (VID 2886 PID 0059) can't be reset by the
+  flasher ("Failed to set control signals"). Hold the XIAO **B**(BOOT) button while plugging in USB, release, and select the
+  ROM bootloader port (VID 303A PID 1001). Erase + write merged bin at 0x0, then press **R** or replug.
 - Network note: this PC's network does TLS inspection, so PlatformIO downloads fail with CERTIFICATE_VERIFY_FAILED.
   Build a CA bundle (certifi + Windows ROOT/CA store via `ssl.enum_certificates`) with the PlatformIO penv python and
   set `REQUESTS_CA_BUNDLE` / `SSL_CERT_FILE` to it for the `pio` command only. Do not change system-wide settings.
