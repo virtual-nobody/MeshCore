@@ -52,6 +52,9 @@ ST1,v0_tip=0001,b_mv=3970
 - Build: `pio run -e Xiao_S3_WIO_companion_radio_ble_tipgauge`
 - Fresh-install merged image: `pio run -t mergebin -e Xiao_S3_WIO_companion_radio_ble_tipgauge`
   → `.pio/build/Xiao_S3_WIO_companion_radio_ble_tipgauge/firmware-merged.bin`, flash at offset 0x0.
+- Network note: this PC's network does TLS inspection, so PlatformIO downloads fail with CERTIFICATE_VERIFY_FAILED.
+  Build a CA bundle (certifi + Windows ROOT/CA store via `ssl.enum_certificates`) with the PlatformIO penv python and
+  set `REQUESTS_CA_BUNDLE` / `SSL_CERT_FILE` to it for the `pio` command only. Do not change system-wide settings.
 - All tip-gauge code is gated by `#ifdef TIP_GAUGE_PIN`; stock envs must still build unchanged.
 
 ## Code locations
