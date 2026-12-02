@@ -32,7 +32,9 @@ ST1,v0_tip=0001,b_mv=3970
   (no `PIN_VBAT_READ`, or reading outside 2500–4600 mV, i.e. no battery/divider).
 - Destination: contact named exactly `USGSMDDEDCcampbell001` (must be a chat/companion-type node). Found by name in the
   contact list (it must have advertised once), or by the optional `TIP_DEST_PUBKEY` build flag (64 hex chars) which
-  auto-adds the contact. The public key is not set yet — the user may supply it after setting up that node.
+  auto-adds the contact. **Decision (2026-12-02): do not hardcode the public key** — name lookup is sufficient;
+  leave `TIP_DEST_PUBKEY` commented out.
+- Status (2026-12-02): flashed and verified working end to end by the user (tips, debounce, -0007 stuck error, delivery).
 - Delivery: one message in flight, up to `TIP_MAX_ATTEMPTS` sends waiting for the ACK; events queue (16) while the
   destination is unknown.
 
