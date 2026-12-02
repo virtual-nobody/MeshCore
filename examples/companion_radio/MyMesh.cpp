@@ -443,6 +443,14 @@ void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
 }
 
 ContactInfo*  MyMesh::processAck(const uint8_t *data) {
+#ifdef TIP_GAUGE_PIN
+  if (tip_inflight && tip_ack != 0 && memcmp(data, &tip_ack, 4) == 0) {
+    Serial.printf("TipGauge: ACK received for '%s' (attempt %d)\r\n", tip_text, tip_attempt);
+    tip_inflight = false;
+    tip_ack = 0;
+    return findTipDestination();
+  }
+#endif
   // see if matches any in a table
   for (int i = 0; i < EXPECTED_ACK_TABLE_SIZE; i++) {
     if (memcmp(data, &expected_ack_table[i].ack, 4) == 0) { // got an ACK from recipient
@@ -1023,6 +1031,18 @@ void MyMesh::begin(bool has_display) {
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
   applyCompanionRxPowerSaving(_prefs.sf, _prefs.bw);
+
+#ifdef TIP_GAUGE_PIN
+  tip_inflight = false;
+  tip_inflight_event = 0;
+  tip_attempt = 0;
+  tip_ack = 0;
+  tip_msg_timestamp = 0;
+  tip_retry_at = 0;
+  tip_next_lookup = 0;
+  tip_text[0] = 0;
+  tip_gauge.begin();
+#endif
 }
 
 const char *MyMesh::getNodeName() {
@@ -2288,10 +2308,131 @@ void MyMesh::loop() {
     dirty_contacts_expiry = 0;
   }
 
+#ifdef TIP_GAUGE_PIN
+  tip_gauge.loop();
+  serviceTipReports();
+#endif
+
 #ifdef DISPLAY_CLASS
   if (_ui) _ui->setHasConnection(_serial->isConnected());
 #endif
 }
+
+#ifdef TIP_GAUGE_PIN
+
+#ifndef TIP_DEST_NAME
+  #define TIP_DEST_NAME "USGSMDDEDCcampbell001"
+#endif
+#ifndef TIP_MAX_ATTEMPTS
+  #define TIP_MAX_ATTEMPTS 3
+#endif
+#ifndef TIP_LOOKUP_INTERVAL_MS
+  #define TIP_LOOKUP_INTERVAL_MS 30000
+#endif
+#ifndef TIP_BATT_NONE_MV
+  #define TIP_BATT_NONE_MV -7000
+#endif
+#ifndef TIP_BATT_MIN_MV
+  #define TIP_BATT_MIN_MV 2500   // below this: no battery / no divider on PIN_VBAT_READ
+#endif
+#ifndef TIP_BATT_MAX_MV
+  #define TIP_BATT_MAX_MV 4600   // above this: implausible for a 1S Li-ion
+#endif
+
+// Find the destination contact by exact name; fall back to TIP_DEST_PUBKEY (64 hex chars) if given.
+ContactInfo* MyMesh::findTipDestination() {
+  ContactsIterator it = startContactsIterator();
+  ContactInfo c;
+  while (it.hasNext(this, c)) {
+    if (strcmp(c.name, TIP_DEST_NAME) == 0) {
+      return lookupContactByPubKey(c.id.pub_key, PUB_KEY_SIZE);
+    }
+  }
+#ifdef TIP_DEST_PUBKEY
+  uint8_t pub_key[PUB_KEY_SIZE];
+  if (strlen(TIP_DEST_PUBKEY) == PUB_KEY_SIZE * 2 && mesh::Utils::fromHex(pub_key, PUB_KEY_SIZE, TIP_DEST_PUBKEY)) {
+    ContactInfo* existing = lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
+    if (existing) return existing;
+
+    ContactInfo nc;
+    memset(&nc, 0, sizeof(nc));
+    nc.id = mesh::Identity(pub_key);
+    strncpy(nc.name, TIP_DEST_NAME, sizeof(nc.name) - 1);
+    nc.type = ADV_TYPE_CHAT;
+    nc.out_path_len = OUT_PATH_UNKNOWN;
+    nc.lastmod = getRTCClock()->getCurrentTime();
+    if (addContact(nc)) {
+      Serial.println("TipGauge: added destination contact from TIP_DEST_PUBKEY");
+      dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+      return lookupContactByPubKey(pub_key, PUB_KEY_SIZE);
+    }
+  }
+#endif
+  return NULL;
+}
+
+int32_t MyMesh::readTipBatteryMv() {
+#ifdef PIN_VBAT_READ
+  int32_t mv = board.getBattMilliVolts();
+  if (mv >= TIP_BATT_MIN_MV && mv <= TIP_BATT_MAX_MV) return mv;
+#endif
+  return TIP_BATT_NONE_MV;
+}
+
+// Sends one queued tip/error event at a time, retrying until ACKed or TIP_MAX_ATTEMPTS is reached.
+void MyMesh::serviceTipReports() {
+  if (tip_inflight) {
+    if (!millisHasNowPassed(tip_retry_at)) return;   // still waiting for ACK
+
+    if (tip_attempt >= TIP_MAX_ATTEMPTS) {
+      Serial.printf("TipGauge: no ACK after %d attempts, giving up on '%s'\r\n", tip_attempt, tip_text);
+      tip_inflight = false;
+      tip_ack = 0;
+      return;
+    }
+  } else {
+    if (!tip_gauge.hasEvents()) return;
+    if (tip_next_lookup && !millisHasNowPassed(tip_next_lookup)) return;
+  }
+
+  ContactInfo* dest = findTipDestination();
+  if (dest == NULL) {
+    Serial.printf("TipGauge: destination '%s' not in contacts, events kept queued\r\n", TIP_DEST_NAME);
+    tip_next_lookup = futureMillis(TIP_LOOKUP_INTERVAL_MS);
+    if (tip_inflight) tip_retry_at = tip_next_lookup;
+    return;
+  }
+  tip_next_lookup = 0;
+
+  if (!tip_inflight) {   // start a new message
+    tip_inflight_event = tip_gauge.peekEvent();
+    tip_gauge.popEvent();
+    snprintf(tip_text, sizeof(tip_text), "ST1,v0_tip=%s,b_mv=%ld",
+             tip_inflight_event == TIP_EVENT_ERROR ? "-0007" : "0001", (long)readTipBatteryMv());
+    tip_msg_timestamp = getRTCClock()->getCurrentTimeUnique();
+    tip_attempt = 0;
+    tip_inflight = true;
+  } else if (tip_attempt == TIP_MAX_ATTEMPTS - 1 && dest->out_path_len != OUT_PATH_UNKNOWN) {
+    // last attempt: the direct path may be stale, fall back to flood
+    dest->out_path_len = OUT_PATH_UNKNOWN;
+    dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+  }
+
+  uint32_t expected_ack = 0, est_timeout = 0;
+  int result = sendMessage(*dest, tip_msg_timestamp, tip_attempt, tip_text, expected_ack, est_timeout);
+  if (result == MSG_SEND_FAILED) {
+    Serial.println("TipGauge: send failed (no packet buffer), retrying in 2s");
+    tip_retry_at = futureMillis(2000);   // does not consume an attempt
+    return;
+  }
+  tip_attempt++;
+  tip_ack = expected_ack;
+  tip_retry_at = futureMillis(est_timeout);
+  Serial.printf("TipGauge: sent '%s' to %s (%s, attempt %d, timeout %lu ms)\r\n", tip_text, TIP_DEST_NAME,
+                result == MSG_SEND_SENT_FLOOD ? "flood" : "direct", tip_attempt, (unsigned long)est_timeout);
+}
+
+#endif
 
 bool MyMesh::advert() {
   mesh::Packet* pkt;

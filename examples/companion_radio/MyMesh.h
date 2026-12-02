@@ -34,6 +34,10 @@
 #include <helpers/StaticPoolPacketManager.h>
 #include <target.h>
 
+#ifdef TIP_GAUGE_PIN
+#include "TipGauge.h"
+#endif
+
 /* ---------------------------------- CONFIGURATION ------------------------------------- */
 
 #ifndef LORA_FREQ
@@ -256,6 +260,23 @@ private:
 
   #define ADVERT_PATH_TABLE_SIZE   16
   AdvertPath advert_paths[ADVERT_PATH_TABLE_SIZE]; // circular table
+
+#ifdef TIP_GAUGE_PIN
+  // Tipping-bucket rain gauge: one direct message per tip to TIP_DEST_NAME
+  TipGauge tip_gauge;
+  bool tip_inflight;                // a tip message is being sent / waiting for its ACK
+  int16_t tip_inflight_event;       // TIP_EVENT_TIP or TIP_EVENT_ERROR
+  uint8_t tip_attempt;              // attempts made for the in-flight message
+  uint32_t tip_ack;                 // expected ACK hash of the latest attempt
+  uint32_t tip_msg_timestamp;       // same timestamp across retries
+  unsigned long tip_retry_at;       // when to retry (ACK timeout or send failure)
+  unsigned long tip_next_lookup;    // when to look for the destination again if not found
+  char tip_text[48];
+
+  void serviceTipReports();
+  ContactInfo* findTipDestination();
+  int32_t readTipBatteryMv();
+#endif
 };
 
 extern MyMesh the_mesh;
